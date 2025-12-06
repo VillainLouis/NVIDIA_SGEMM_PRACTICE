@@ -14,167 +14,158 @@ template<const int BM,
         const int TM,
         const int TN>
 __global__ void mysgemm_v7(int M, int N, int K, float alpha, float *A, float *B, float beta, float *C) {
-    int bx = blockIdx.x;
-    int by = blockIdx.y;
+    const uint bCol = blockIdx.x;
+    const uint bRow = blockIdx.y;
 
-    const int block_row_thread = BN / TN;
-    const int block_col_thread = BM / TM;
-    const int thread_num = block_row_thread * block_col_thread; // 一个线程负责计算block中TM*TN个元素
+    A = &A[bRow * BM * K];
+    B = &B[bCol * BN];
+    C = &C[bRow * BM * N + bCol * BN];
+
+    // // 增加一倍共享内存大小用于缓存
+    __shared__ float sA[2][BM * BK];
+    __shared__ float sB[2][BK * BN];
+
+    const uint tileColsNum = BM / TM;
+    const uint tileRowsNum = BN / TN;
+    const uint threadNum = tileRowsNum * tileColsNum; // 需要threadNum线程覆盖所有的thread tile (TM * TN)
 
     // 当前线程对应thread tile的左上角元素在block中的位置
-    int tx = (threadIdx.x % block_row_thread) * TN;
-    int ty = (threadIdx.x / block_row_thread) * TM;
+    const uint tCol = (threadIdx.x % tileRowsNum) * TN;
+    const uint tRow = (threadIdx.x / tileRowsNum) * TM;
 
-    __shared__ float As[2][BK * BM]; // 增加一倍共享内存大小用于缓存
-    __shared__ float Bs[2][BK * BN];
+    const uint ldgANum = BM * BK / (threadNum * 4); // 每个线程从A读取到sA需要的次数,现在每个线程每次可以读取4个float
+    const uint ldgBNum = BK * BN / (threadNum * 4); // 每个线程从B读取到sB需要的次数,现在每个线程每次可以读取4个float
 
+    const uint aTileCol = threadIdx.x % (BK / 4) * 4;
+    const uint aTileRow = threadIdx.x / (BK / 4);
+    const uint aTileStride = BM / ldgANum; // 一共需要ldgATimes轮, 平分一下得出每次需要跳转的行数
 
-    const int ldg_a_num = BK * BM / thread_num / 4; // 每个线程搬运4个浮点数，完成搬运至As需要所有线程搬运ldg_a_num轮
-    const int ldg_b_num = BK * BN / thread_num / 4; // 每个线程搬运4个浮点数，完成搬运至Bs需要所有线程搬运ldg_b_num轮
+    const uint bTileCol = threadIdx.x % (BN / 4) * 4;
+    const uint bTileRow = threadIdx.x / (BN / 4);
+    const uint bTileStride = BK / ldgBNum;
 
-    int a_tile_row = threadIdx.x / (BK / 4); // 每行4个字节作为一个内存块，当前线程负责第a_tile_row行的第a_tile_col个内存块的搬运
-    int a_tile_col = threadIdx.x % (BK / 4) * 4;
-    int a_tile_stride = BM / ldg_a_num; // 一共BM行，搬运ldg_a_num轮，每论搬运a_tile_stride行
+    // 申请寄存器用于缓存, 向量化读取只是针对A的读取
+    float ldgAReg[ldgANum * 4] = {0.}; // 每个线程读 ldgATimes 次，一共ldgATimes * 4个数用寄存器保存
+    float ldgBReg[ldgBNum * 4] = {0.};
+    float aFrag[2][TM] = {0.};
+    float bFrag[2][TN] = {0.};
+    float accum[TM][TN] = {0.};
 
-    int b_tile_row = threadIdx.x / (BN / 4); // 每行4个字节作为一个内存块，当前线程负责第b_tile_row行的第b_tile_col个内存块的搬运
-    int b_tile_col = threadIdx.x % (BN / 4) * 4;
-    int b_tile_stride = BK / ldg_b_num; // 一共BK行，搬运ldg_b_num轮，每论搬运b_tile_stride行
-
-    float accum[TM][TN] = {0.}; // 每个线程负责TM*TN个元素，则需要申请TM*TN个寄存器保存累加值，额外的一个寄存器用于缓存；
-
-    // 计算ldg_a_num的所有参数必须全部是const，否则不能用来申明数组大小
-    float ldg_a_reg[4 * ldg_a_num] = {0.}; // 每个线程搬运ldg_a_num轮，寄存器缓存ldg_a_num个float4元素，用于转置As矩阵
-    float ldg_b_reg[4 * ldg_b_num] = {0.}; // 每个线程搬运ldg_a_num轮，寄存器缓存ldg_a_num个float4元素，用于转置As矩阵
-
-    float a_frag[2][TM];  // 缓存As共享内存,增加一倍寄存器大小用于缓存
-    float b_frag[2][TN];  // 缓存Bs共享内存,增加一倍寄存器大小用于缓存
-
-    // 移动到当前block
-    A = &A[by * BM * K];
-    B = &B[bx * BN];
-    C = &C[by * BM * N + bx * BN];
-
-    // first global to shared
-#pragma unroll
-    for (int i = 0; i < BM; i += a_tile_stride) {
-        int ldg_index = i / a_tile_stride * 4;  // 第ldg_index轮
-        FETCH_FLOAT4(ldg_a_reg[ldg_index]) =
-                FETCH_FLOAT4(A[OFFSET(a_tile_row + i, a_tile_col, K)]);
-        // As转置存，其中ldg_a_reg做中间缓存，目的是读取时可以按FLOAT4读取
-        As[0][OFFSET(a_tile_col, i + a_tile_row, BM)] = ldg_a_reg[ldg_index];
-        As[0][OFFSET(a_tile_col + 1, i + a_tile_row, BM)] = ldg_a_reg[ldg_index + 1];
-        As[0][OFFSET(a_tile_col + 2, i + a_tile_row, BM)] = ldg_a_reg[ldg_index + 2];
-        As[0][OFFSET(a_tile_col + 3, i + a_tile_row, BM)] = ldg_a_reg[ldg_index + 3];
+    // ############################################ 1. Preload：先加载 tile(0) 到 buffer 0   ################################################
+    // Load global to shared
+    #pragma unroll
+    for (uint row = 0; row < BM; row += aTileStride) {
+        const uint ldgIdx = row / aTileStride * 4;
+        FETCH_FLOAT4(ldgAReg[ldgIdx]) = FETCH_FLOAT4(A[OFFSET(aTileRow + row, aTileCol, K)]);
+        // sA转置存，其中ldgAReg做中间缓存，目的是读取时可以按FLOAT4读取
+        sA[0][OFFSET(aTileCol, aTileRow + row, BM)] = ldgAReg[ldgIdx];
+        sA[0][OFFSET(aTileCol + 1, aTileRow + row, BM)] = ldgAReg[ldgIdx + 1];
+        sA[0][OFFSET(aTileCol + 2, aTileRow + row, BM)] = ldgAReg[ldgIdx + 2];
+        sA[0][OFFSET(aTileCol + 3, aTileRow + row, BM)] = ldgAReg[ldgIdx + 3];
     }
-#pragma unroll
-    for (int i = 0; i < BK; i += b_tile_stride) {
-        FETCH_FLOAT4(Bs[0][OFFSET(b_tile_row + i, b_tile_col, BN)]) =
-                FETCH_FLOAT4(B[OFFSET(b_tile_row + i, b_tile_col, N)]); // 不需要转置
+    #pragma unroll
+    for (uint row = 0; row < BK; row += bTileStride) {
+        FETCH_FLOAT4(sB[0][OFFSET(bTileRow + row, bTileCol, BN)]) = FETCH_FLOAT4(B[OFFSET(bTileRow + row, bTileCol, N)]);
     }
     __syncthreads();
 
-    // first shared to frag
-#pragma unroll
-    for (int m = 0; m < TM; m += 4) {
-        FETCH_FLOAT4(a_frag[0][m]) = FETCH_FLOAT4(As[0][OFFSET(0, ty + m, BM)]); // 偏移到当前thread tile
+    // ############################################ 2.主循环：对 tile(i) 计算的同时预取 tile(i+1)  ################################################
+    // first shared to reg
+    #pragma unroll
+    for (uint row = 0; row < TM; row += 4) {
+        FETCH_FLOAT4(aFrag[0][row]) = FETCH_FLOAT4(sA[0][OFFSET(0, tRow + row, BM)]); // sA转置过,这里ld(leading dimension)是BM
     }
-#pragma unroll
-    for (int n = 0; n < TN; n += 4) {
-        FETCH_FLOAT4(b_frag[0][n]) = FETCH_FLOAT4(Bs[0][OFFSET(0, tx + n, BN)]); // 偏移到当前thread tile
+    #pragma unroll
+    for (uint col = 0; col < TN; col += 4) {
+        FETCH_FLOAT4(bFrag[0][col]) = FETCH_FLOAT4(sB[0][OFFSET(0, tCol + col, BN)]);
     }
 
-
-    int write_index = 1;
-    int load_index;
+    int writeIdx = 1; // 下一次写入的缓存区
+    int loadIdx; // 下一次载入数据到reg的缓存区, 与writeIdx错开使用
     int k = 0;
+
     do {
         k += BK;
-        // load global to reg
         if (k < K) {
-#pragma unroll
-            for (int i = 0; i < BM; i += a_tile_stride) {
-                int ldg_index = i / a_tile_stride * 4;  // 第ldg_index轮
-                FETCH_FLOAT4(ldg_a_reg[ldg_index]) =
-                        FETCH_FLOAT4(A[OFFSET(a_tile_row + i, k + a_tile_col, K)]);
+            // Preload next tile to another buffer
+            #pragma unroll
+            for (uint row = 0; row < BM; row += aTileStride) {
+                const uint ldgIdx = row / aTileStride * 4;
+                FETCH_FLOAT4(ldgAReg[ldgIdx]) = FETCH_FLOAT4(A[OFFSET(aTileRow + row, aTileCol + k, K)]);
             }
-#pragma unroll
-            for (int i = 0; i < BK; i += b_tile_stride) {
-                int ldg_index = i / b_tile_stride * 4;  // 第ldg_index轮
-                FETCH_FLOAT4(ldg_b_reg[ldg_index]) =
-                        FETCH_FLOAT4(B[OFFSET(k + b_tile_row + i, b_tile_col, N)]);
+            #pragma unroll
+            for (uint row = 0; row < BK; row += bTileStride) {
+                const uint ldgIdx = row / bTileStride * 4;
+                FETCH_FLOAT4(ldgBReg[ldgIdx]) = FETCH_FLOAT4(B[OFFSET(k + bTileRow + row, bTileCol, N)]);
             }
         }
 
-        load_index = write_index ^ 1;
-#pragma unroll
-        for (int bk = 0; bk < BK - 1; bk++) {
-            for (int m = 0; m < TM; m += 4) {
-                FETCH_FLOAT4(a_frag[(bk + 1) % 2][m]) = FETCH_FLOAT4(
-                        As[load_index][OFFSET(bk + 1, ty + m, BM)]); // 偏移到当前thread tile
+        // Compute current tile using buffer `buf`
+        loadIdx = writeIdx ^ 1;
+        #pragma unroll
+        for (uint bk = 0; bk < BK - 1; ++bk) {
+            #pragma unroll
+            for (uint row = 0; row < TM; row += 4) {
+                FETCH_FLOAT4(aFrag[(bk + 1) % 2][row]) = FETCH_FLOAT4(sA[loadIdx][OFFSET(bk + 1, tRow + row, BM)]);
             }
-#pragma unroll
-            for (int n = 0; n < TN; n += 4) {
-                FETCH_FLOAT4(b_frag[(bk + 1) % 2][n]) = FETCH_FLOAT4(
-                        Bs[load_index][OFFSET(bk + 1, tx + n, BN)]); // 偏移到当前thread tile
+            #pragma unroll
+            for (uint col = 0; col < TN; col += 4) {
+                FETCH_FLOAT4(bFrag[(bk + 1) % 2][col]) = FETCH_FLOAT4(sB[loadIdx][OFFSET(bk + 1, tCol + col, BN)]);
             }
-#pragma unroll
-            for (int m = 0; m < TM; m++) {
-                for (int n = 0; n < TN; n++) {
-                    accum[m][n] += a_frag[bk % 2][m] * b_frag[bk % 2][n];
+            #pragma unroll
+            for (uint row = 0; row < TM; ++row) {
+                for (uint col = 0; col < TN; ++col) {
+                    accum[row][col] += aFrag[bk % 2][row] * bFrag[bk % 2][col];
                 }
             }
         }
+
         if (k < K) {
-#pragma unroll
-            for (int i = 0; i < BM; i += a_tile_stride) {
-                int ldg_index = i / a_tile_stride * 4;
-                As[write_index][OFFSET(a_tile_col, i + a_tile_row, BM)] = ldg_a_reg[ldg_index];
-                As[write_index][OFFSET(a_tile_col + 1, i + a_tile_row, BM)] = ldg_a_reg[ldg_index + 1];
-                As[write_index][OFFSET(a_tile_col + 2, i + a_tile_row, BM)] = ldg_a_reg[ldg_index + 2];
-                As[write_index][OFFSET(a_tile_col + 3, i + a_tile_row, BM)] = ldg_a_reg[ldg_index + 3];
+            #pragma unroll
+            // load reg to shared (也就是second global to shared)
+            for (uint row = 0; row < BM; row += aTileStride) {
+                const uint ldgIdx = row / aTileStride * 4;
+                // 仍然转置sA
+                sA[writeIdx][OFFSET(aTileCol, aTileRow + row, BM)] = ldgAReg[ldgIdx];
+                sA[writeIdx][OFFSET(aTileCol + 1, aTileRow + row, BM)] = ldgAReg[ldgIdx + 1];
+                sA[writeIdx][OFFSET(aTileCol + 2, aTileRow + row, BM)] = ldgAReg[ldgIdx + 2];
+                sA[writeIdx][OFFSET(aTileCol + 3, aTileRow + row, BM)] = ldgAReg[ldgIdx + 3];
             }
-#pragma unroll
-            for (int i = 0; i < BK; i += b_tile_stride) {
-                int ldg_index = i / b_tile_stride * 4;
-                FETCH_FLOAT4(Bs[write_index][OFFSET(b_tile_row + i, b_tile_col, BN)]) =
-                        FETCH_FLOAT4(ldg_b_reg[ldg_index]);
+            #pragma unroll
+            for (uint row = 0; row < BK; row += bTileStride) {
+                const uint ldgIdx = row / bTileStride * 4;
+                FETCH_FLOAT4(sB[writeIdx][OFFSET(bTileRow + row, bTileCol, BN)]) = FETCH_FLOAT4(ldgBReg[ldgIdx]);
             }
-            __syncthreads();
-#pragma unroll
-            for (int m = 0; m < TM; m += 4) {
-                FETCH_FLOAT4(a_frag[0][m]) = FETCH_FLOAT4(
-                        As[write_index][OFFSET(0, ty + m, BM)]); // 偏移到当前thread tile
+            __syncthreads(); // 注意这里需要同步一次
+            for (uint row = 0; row < TM; row += 4) {
+                FETCH_FLOAT4(aFrag[0][row]) = FETCH_FLOAT4(sA[writeIdx][OFFSET(0, tRow + row, BM)]);
             }
-#pragma unroll
-            for (int n = 0; n < TN; n += 4) {
-                FETCH_FLOAT4(b_frag[0][n]) = FETCH_FLOAT4(
-                        Bs[write_index][OFFSET(0, tx + n, BN)]); // 偏移到当前thread tile
+            for (uint col = 0; col < TN; col += 4) {
+                FETCH_FLOAT4(bFrag[0][col]) = FETCH_FLOAT4(sB[writeIdx][OFFSET(0, tCol + col, BN)]);
             }
-
-            write_index ^= 1;
+            // 写完之后, 需要更新writeIdx
+            writeIdx ^= 1;
         }
-#pragma unroll
-        for (int m = 0; m < TM; m++) {
-#pragma unroll
-            for (int n = 0; n < TN; n++) {
-                accum[m][n] += a_frag[(BK - 1) % 2][m] * b_frag[(BK - 1) % 2][n];
+        #pragma unroll
+        for (uint row = 0; row < TM; ++row) {
+            #pragma unroll
+            for (uint col = 0; col < TN; ++col) {
+                accum[row][col] += aFrag[(BK - 1) % 2][row] * bFrag[(BK - 1) % 2][col];
             }
         }
-
-
     } while (k < K);
-    
-    // C = alpha*AB+C
-#pragma unroll
-    for (int m = 0; m < TM; m++) {
-#pragma unroll
-        for (int n = 0; n < TN; n += 4) {
-            float4 ctmp = FETCH_FLOAT4(C[OFFSET(ty + m, tx + n, N)]);
-            ctmp.x = alpha * accum[m][n] + beta * ctmp.x;
-            ctmp.y = alpha * accum[m][n + 1] + beta * ctmp.y;
-            ctmp.z = alpha * accum[m][n + 2] + beta * ctmp.z;
-            ctmp.w = alpha * accum[m][n + 3] + beta * ctmp.w;
-            FETCH_FLOAT4(C[OFFSET(ty + m, tx + n, N)]) = ctmp;
+
+    // 写回结果的时候同样也是利用float4来减少访存次数
+    #pragma unroll
+    for (uint row = 0; row < TM; ++row) {
+        #pragma unroll
+        for (uint col = 0; col < TN; col += 4) {
+            float4 cTmp = FETCH_FLOAT4(C[OFFSET(tRow + row, tCol + col, N)]);
+            cTmp.x = alpha * accum[row][col] + beta * cTmp.x;
+            cTmp.y = alpha * accum[row][col + 1] + beta * cTmp.y;
+            cTmp.z = alpha * accum[row][col + 2] + beta * cTmp.z;
+            cTmp.w = alpha * accum[row][col + 3] + beta * cTmp.w;
+            FETCH_FLOAT4(C[OFFSET(tRow + row, tCol + col, N)]) = cTmp;
         }
     }
 }

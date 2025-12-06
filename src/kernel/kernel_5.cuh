@@ -11,78 +11,79 @@ template<const int BM,
         const int TM,
         const int TN>
 __global__ void mysgemm_v5(int M, int N, int K, float alpha, float *A, float *B, float beta, float *C) {
-    int bx = blockIdx.x;
-    int by = blockIdx.y;
+    // 定位当前线程需要处理的ABC矩阵初始地址，简化实现
+    const uint bCol = blockIdx.x;
+    const uint bRow = blockIdx.y;
+    
+    A = &A[bRow * BM * K];
+    B = &B[bCol * BN];
+    C = &C[bRow * BM * N + bCol * BN];
 
-    int block_row_thread = BN / TN;
-    int block_col_thread = BM / TM;
-    int thread_num = block_row_thread * block_col_thread; // 一个线程负责计算block中TM*TN个元素
+    __shared__ float sA[BM * BK];
+    __shared__ float sB[BK * BN];
 
-    int tx = (threadIdx.x % block_row_thread) * TN;
-    int ty = (threadIdx.x / block_row_thread) * TM;
+    const uint tileColsNum = BM / TM;
+    const uint tileRowsNum = BN / TN;
+    const uint threadNum = tileRowsNum * tileColsNum; // 现在一个线程处理TM * TN大小的tile, 覆盖BM * BN block的元素需要threadNum个线程
 
-    __shared__ float As[BM * BK];
-    __shared__ float Bs[BK * BN];
+    // 当前线程对应thread tile的左上角元素在block中的位置
+    const uint tCol = (threadIdx.x % tileColsNum) * TN; // 还是在tCol维度做到连续, 方便访问global memory
+    const uint tRow = (threadIdx.x / tileColsNum) * TM;
 
-    // 移动到当前block
-    A = &A[by * BM * K];
-    B = &B[bx * BN];
-    C = &C[by * BM * N + bx * BN];
+    // 重新映射坐标, 定位每个线程需要负责读取的元素以及如果需要多次读取, 每次需要跳过的步数Stride
+    const uint aTileCol = threadIdx.x % BK;
+    const uint aTileRow = threadIdx.x / BK;
+    const uint aTileStride = threadNum / BK;
 
-    /*
-    当前线程负责搬运全局内存中第a_tile_row行，第a_tile_col列元素至共享内存第a_tile_row行，第a_tile_col列
-    a_tile_stride表示block中线程可搬运a_tile_stride行至共享内存；
+    const uint bTileCol = threadIdx.x % BN;
+    const uint bTileRow = threadIdx.x / BN;
+    const uint bTileStride = threadNum / BN;
 
-    若BM=64,BK=8,thread_num=512,则a_tile_stride=64,a_tile_stride=BM，表示每个线程搬运一轮即可完成所需元素的搬运;
-    若BM=128,BK=8,thread_num=512,则a_tile_stride=64,表示每个线程搬运两轮即可完成所需元素的搬运;
-    */
-    int a_tile_row = threadIdx.x / BK;
-    int a_tile_col = threadIdx.x % BK;
-    int a_tile_stride = thread_num / BK;
-
-    int b_tile_row = threadIdx.x / BN;
-    int b_tile_col = threadIdx.x % BN;
-    int b_tile_stride = thread_num / BN;
-
-    float tmp[TM][TN] = {0.}; // 每个线程负责TM*TN个元素，则需要申请TM*TN个寄存器保存累加值，额外的一个寄存器用于缓存；
-    float a_frag[TM] = {0.};
-    float b_frag[TN] = {0.};
+    float tmp[TM][TN] = {0.}; // 寄存器数组缓存结果, 每个线程计算TM * TN tile的局部结果
+    float aFrag[TM] = {0.};
+    float bFrag[TN] = {0.};
 
     #pragma unroll
-    for (int k = 0; k < K; k += BK) {
+    for (uint k = 0; k < K; k += BK) {
         #pragma unroll
-        for (int i = 0; i < BM; i += a_tile_stride) {
-            As[(a_tile_row + i) * BK + a_tile_col] = A[(a_tile_row + i) * K + a_tile_col];
+        for (uint row = 0; row < BM; row += aTileStride) {
+            sA[(aTileRow + row) * BK + aTileCol] = A[(aTileRow + row) * K + aTileCol];
         }
         #pragma unroll
-        for (int i = 0; i < BK; i += b_tile_stride) {
-            Bs[(b_tile_row + i) * BN + b_tile_col] = B[(b_tile_row + i) * N + b_tile_col];
+        for (uint row = 0; row < BK; row += bTileStride) {
+            sB[(bTileRow + row) * BN + bTileCol] = B[(bTileRow + row) * N + bTileCol];
         }
         __syncthreads();
+
         A += BK;
         B += BK * N;
+
+        // 当前线程迭代BK维度
         #pragma unroll
-        for (int i = 0; i < BK; i++) {
+        for (uint bk = 0; bk < BK; ++bk) {
+            // V5: 使用寄存器减少对于shared memory的访问
             #pragma unroll
-            for (int j = 0; j < TM; j++) {
-                a_frag[j] = As[(ty + j) * BK + i];
+            for (uint row = 0; row < TM; ++row) {
+                aFrag[row] = sA[(tRow + row) * BK + bk];
             }
             #pragma unroll
-            for (int l = 0; l < TN; l++) {
-                b_frag[l] = Bs[tx + l + i * BN];
+            for (uint col = 0; col < TN; ++col) {
+                bFrag[col] = sB[(bk * BN) + (tCol + col)];
             }
             #pragma unroll
-            for (int j = 0; j < TM; j++) {
-                #pragma unroll
-                for (int l = 0; l < TN; l++)
-                    tmp[j][l] += a_frag[j] * b_frag[l];
+            for (uint row = 0; row < TM; ++row) {
+                for (uint col = 0; col < TN; ++col) {
+                    tmp[row][col] += aFrag[row] * bFrag[col];
+                }
             }
         }
         __syncthreads();
     }
+
     #pragma unroll
-    for (int j = 0; j < TM; j++) {
-        for (int l = 0; l < TN; l++)
-            C[(ty + j) * N + tx + l] = alpha * tmp[j][l] + beta * C[(ty + j) * N + tx + l];
+    for (uint row = 0; row < TM; ++row) {
+        for (uint col = 0; col < TN; ++col) {
+            C[(tRow + row) * N + (tCol + col)] = alpha * tmp[row][col] + beta * C[(tRow + row) * N + (tCol + col)];
+        }
     }
 }

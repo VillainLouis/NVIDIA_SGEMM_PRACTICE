@@ -7,39 +7,44 @@
 
 template<const int BLOCK_SIZE>
 __global__ void mysgemm_v2(int M, int N, int K, float alpha, float *A, float *B, float beta, float *C) {
-    int bx = blockIdx.x;
-    int by = blockIdx.y;
+    const uint bRow = blockIdx.x;
+    const uint bCol = blockIdx.y;
 
-    const int BM = BLOCK_SIZE;
-    const int BN = BLOCK_SIZE;
-    const int BK = BLOCK_SIZE;
+    const uint BM = BLOCK_SIZE;
+    const uint BN = BLOCK_SIZE;
+    const uint BK = BLOCK_SIZE;
 
-    int tx = threadIdx.x % BN;
-    int ty = threadIdx.x / BN;
+    // 更新起始地址，定位当前block处理ABC矩阵得初始地址，简化实现
+    A = &A[bRow * BM * K];
+    B = &B[bCol * BN];
+    C = &C[bRow * BM * N + bCol * BN];
+    
+    // 注意，因为对于矩阵乘法而言，读取A矩阵天然是按行进行的，从全局内存A矩阵符合memory coalesce；
+    // 但是，对于读取B矩阵则不然，因此，为了读取B矩阵也是按行进行的，
+    // 我们需要对线程索引进行重映射，使得相邻线程读取的是B矩阵的一行，这样从全局内存读取B也是memory coalesce。
+    // 当前线程对应thread tile的左上角元素在block中的位置
+    const uint tCol = threadIdx.x % BLOCK_SIZE;
+    const uint tRow = threadIdx.x / BLOCK_SIZE;
 
-    // 申请共享内存空间
-    __shared__ float As[BM * BK];
-    __shared__ float Bs[BK * BN];
+    __shared__ float sA[BM * BK];
+    __shared__ float sB[BK * BN];
 
-    // 移动到当前block
-    A = &A[by * BM * K];
-    B = &B[bx * BN];
-    C = &C[by * BM * N + bx * BN];
-
-    float tmp = 0.;
-    for (int k = 0; k < K; k += BK) {
-        // 缓存A_tile和B_tile
-        As[ty * BK + tx] = A[ty * K + tx];
-        Bs[ty * BN + tx] = B[ty * N + tx];
-        // 同步所有线程缓存完成
-        __syncthreads();
+    float tmp = 0.0;
+    for (uint k = 0; k < K; k += BK) {
+        // 协同从global memory读取tile，因为前面的简化，我们只需要关心局部的坐标即可
+        sA[tRow * BK + tCol] = A[tRow * K + tCol]; // 这里需要注意对于原矩阵而言，不同行隔了K
+        sB[tRow * BN + tCol] = B[tRow * N + tCol]; // 同上
+        __syncthreads(); // 需要等待block所有线程都读取完成
+        
+        // 更新全局起始地址
         A += BK;
         B += BK * N;
-        for (int i = 0; i < BK; i++) {
-            tmp += As[ty * BK + i] * Bs[i * BN + tx];
+
+        // 在shared memory的两个块上完成后续的计算
+        for (uint bk = 0; bk < BK; ++bk) {
+            tmp += sA[tRow * BK + bk] * sB[bk * BN + tCol];
         }
-        // FMA计算需要读取缓存数据，在新一轮写入缓存前进行同步，确保所有线程计算完成
-        __syncthreads();
+        __syncthreads(); // 这里需要等待所有的线程计算完成，再读取新的
     }
-    C[ty * N + tx] = alpha * tmp + beta * C[ty * N + tx];
+    C[tRow * N + tCol] = alpha * tmp + beta * C[tRow * N + tCol];
 }

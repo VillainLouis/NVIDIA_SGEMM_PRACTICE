@@ -1,50 +1,50 @@
 Select kernel 0.
 max_size=6144
 m=n=k=256
-Average elasped time: (0.000032) second, performance: (1048.156768) GFLOPS. size: (256).
+Average elasped time: (0.005724) second, performance: (5.861677) GFLOPS. size: (256).
 m=n=k=512
-Average elasped time: (0.000035) second, performance: (7576.416647) GFLOPS. size: (512).
+Average elasped time: (0.000035) second, performance: (7687.507256) GFLOPS. size: (512).
 m=n=k=768
-Average elasped time: (0.000100) second, performance: (9102.222667) GFLOPS. size: (768).
+Average elasped time: (0.000066) second, performance: (13759.501879) GFLOPS. size: (768).
 m=n=k=1024
-Average elasped time: (0.000196) second, performance: (10968.368109) GFLOPS. size: (1024).
+Average elasped time: (0.000136) second, performance: (15779.924251) GFLOPS. size: (1024).
 m=n=k=1280
-Average elasped time: (0.000376) second, performance: (11166.848144) GFLOPS. size: (1280).
+Average elasped time: (0.000611) second, performance: (6859.822402) GFLOPS. size: (1280).
 m=n=k=1536
-Average elasped time: (0.000614) second, performance: (11802.381605) GFLOPS. size: (1536).
+Average elasped time: (0.000422) second, performance: (17166.839458) GFLOPS. size: (1536).
 m=n=k=1792
-Average elasped time: (0.000986) second, performance: (11667.625330) GFLOPS. size: (1792).
+Average elasped time: (0.000671) second, performance: (17148.952617) GFLOPS. size: (1792).
 m=n=k=2048
-Average elasped time: (0.001409) second, performance: (12197.175848) GFLOPS. size: (2048).
+Average elasped time: (0.000976) second, performance: (17593.556850) GFLOPS. size: (2048).
 m=n=k=2304
-Average elasped time: (0.002226) second, performance: (10987.981044) GFLOPS. size: (2304).
+Average elasped time: (0.001307) second, performance: (18710.638300) GFLOPS. size: (2304).
 m=n=k=2560
-Average elasped time: (0.002623) second, performance: (12792.504549) GFLOPS. size: (2560).
+Average elasped time: (0.001856) second, performance: (18079.894736) GFLOPS. size: (2560).
 m=n=k=2816
-Average elasped time: (0.003618) second, performance: (12343.410833) GFLOPS. size: (2816).
+Average elasped time: (0.002394) second, performance: (18657.687831) GFLOPS. size: (2816).
 m=n=k=3072
-Average elasped time: (0.004506) second, performance: (12867.131784) GFLOPS. size: (3072).
+Average elasped time: (0.003189) second, performance: (18180.478443) GFLOPS. size: (3072).
 m=n=k=3328
-Average elasped time: (0.005431) second, performance: (13573.275800) GFLOPS. size: (3328).
+Average elasped time: (0.004084) second, performance: (18051.074151) GFLOPS. size: (3328).
 m=n=k=3584
-Average elasped time: (0.007126) second, performance: (12921.292236) GFLOPS. size: (3584).
+Average elasped time: (0.005060) second, performance: (18197.076199) GFLOPS. size: (3584).
 m=n=k=3840
-Average elasped time: (0.009178) second, performance: (12338.312614) GFLOPS. size: (3840).
+Average elasped time: (0.006155) second, performance: (18399.799900) GFLOPS. size: (3840).
 m=n=k=4096
-Average elasped time: (0.010299) second, performance: (13344.507617) GFLOPS. size: (4096).
+Average elasped time: (0.007348) second, performance: (18704.478697) GFLOPS. size: (4096).
 m=n=k=4352
-Average elasped time: (0.012888) second, performance: (12791.436902) GFLOPS. size: (4352).
+Average elasped time: (0.008957) second, performance: (18404.863323) GFLOPS. size: (4352).
 m=n=k=4608
-Average elasped time: (0.014625) second, performance: (13380.686845) GFLOPS. size: (4608).
+Average elasped time: (0.010437) second, performance: (18750.107458) GFLOPS. size: (4608).
 m=n=k=4864
-Average elasped time: (0.016330) second, performance: (14094.006787) GFLOPS. size: (4864).
+Average elasped time: (0.012495) second, performance: (18418.825322) GFLOPS. size: (4864).
 m=n=k=5120
-Average elasped time: (0.018579) second, performance: (14448.688927) GFLOPS. size: (5120).
+Average elasped time: (0.014413) second, performance: (18624.794487) GFLOPS. size: (5120).
 m=n=k=5376
-Average elasped time: (0.022162) second, performance: (14021.432473) GFLOPS. size: (5376).
+Average elasped time: (0.016815) second, performance: (18480.379451) GFLOPS. size: (5376).
 m=n=k=5632
-Average elasped time: (0.027976) second, performance: (12771.129326) GFLOPS. size: (5632).
+Average elasped time: (0.018894) second, performance: (18910.490053) GFLOPS. size: (5632).
 m=n=k=5888
-Average elasped time: (0.032311) second, performance: (12635.190075) GFLOPS. size: (5888).
+Average elasped time: (0.022036) second, performance: (18527.007787) GFLOPS. size: (5888).
 m=n=k=6144
-Average elasped time: (0.036212) second, performance: (12809.353355) GFLOPS. size: (6144).
+Average elasped time: (0.025195) second, performance: (18410.949914) GFLOPS. size: (6144).

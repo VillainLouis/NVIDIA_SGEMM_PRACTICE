@@ -10,7 +10,7 @@ def parse_file(file):
         lines = [line.strip() for line in f.readlines()]
 
     data = []
-    pattern = "Average elasped time: \((.*?)\) second, performance: \((.*?)\) GFLOPS. size: \((.*?)\)."
+    pattern = r"Average elasped time: \((.*?)\) second, performance: \((.*?)\) GFLOPS\. size: \((.*?)\)\."
     for line in lines:
         r = re.match(pattern, line)
         if r:
@@ -22,26 +22,40 @@ def parse_file(file):
 def plot(num1, num2, y1, y2, save_dir):
     x = [(i + 1) * 256 for i in range(len(y1))]
     fig = plt.figure(figsize=(12, 10))
-    if num1 == 0:
-        num1 = "culas"
 
-    plt.plot(x, y1, c='k', linewidth=2, label=f"kernel_{num1}")
-    plt.plot(x, y2, c='b', linewidth=2, label=f"kernel_{num2}")
+    # rename 0 → cublas
+    if num1 == 0:
+        num1_label = "cublas"
+    else:
+        num1_label = f"{num1}"
+
+    if num2 == 0:
+        num2_label = "cublas"
+    else:
+        num2_label = f"{num2}"
+
+    # line plots
+    plt.plot(x, y1, c='k', linewidth=2, label=f"kernel_{num1_label}")
+    plt.plot(x, y2, c='b', linewidth=2, label=f"kernel_{num2_label}")
     plt.legend()
 
-    plt.scatter(x, y1, marker="s", s=60, c='', edgecolors='k', linewidth=2)
-    plt.scatter(x, y2, marker="^", s=60, c='', edgecolors='b', linewidth=2)
+    # FIX: scatter facecolors='none' (no fill)
+    plt.scatter(x, y1, marker="s", s=60, facecolors='none', edgecolors='k', linewidth=2)
+    plt.scatter(x, y2, marker="^", s=60, facecolors='none', edgecolors='b', linewidth=2)
 
     plt.tick_params(labelsize=10)
     plt.xlabel("Matrix size (M=N=K)", fontsize=12, fontweight='bold')
     plt.ylabel("Performance (GFLOPS)", fontsize=12, fontweight='bold')
 
-    plt.title(f"Comparison bewteen: kernel_{num1} and kernel_{num2}", fontsize=16, fontweight='bold')
+    plt.title(f"Comparison between: kernel_{num1_label} and kernel_{num2_label}",
+              fontsize=16, fontweight='bold')
 
     x_major_locator = MultipleLocator(256)
     plt.gca().xaxis.set_major_locator(x_major_locator)
 
-    plt.savefig(f"{save_dir}/kernel_{num1}_vs_{num2}.png")
+    os.makedirs(save_dir, exist_ok=True)
+    plt.savefig(f"{save_dir}/kernel_{num1_label}_vs_{num2_label}.png")
+    plt.close()
 
 
 def main(args):
@@ -62,5 +76,3 @@ def parse_args():
 if __name__ == "__main__":
     args = parse_args()
     main(args)
-
-# python plot.py 0 1
